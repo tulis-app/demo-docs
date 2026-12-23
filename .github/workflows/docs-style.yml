@@ -1,0 +1,76 @@
+name: Docs style
+
+on: pull_request
+
+# Read-only: the notes are printed by the job, so nothing needs more.
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels the older run.
+concurrency:
+  group: docs-style-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  style:
+    name: Check docs style
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pushed commit, not a merge, so note lines match the page.
+          ref: ${{ github.event.pull_request.head.sha }}
+          # The full history: the house style is learned from main.
+          fetch-depth: 0
+          persist-credentials: false
+      # Tulis is not on npm yet, so it is built from one fixed commit.
+      - name: Check out Tulis
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tulis-app/tulis
+          ref: de503548c19e0e8ffb7f645b507db8146a1e007c
+          path: tulis-source
+          persist-credentials: false
+      - name: Set up pnpm (version from Tulis's package.json)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: tulis-source/package.json
+      - name: Set up Node (version from Tulis's .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: tulis-source/.node-version
+          package-manager-cache: false
+      - name: Build Tulis
+        working-directory: tulis-source
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec tsc -b packages/cli
+      - name: Check the changed pages
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # A file, not a pipe, so that a git failure stops the step.
+          list="$RUNNER_TEMP/changed-pages"
+          git diff --name-only -z --diff-filter=d "$BASE_SHA...HEAD" -- \
+            ':(glob)docs/**/*.md' ':(glob)docs/**/*.mdx' > "$list"
+
+          # File names can hold spaces or new lines, so they end with NUL.
+          pages=()
+          while IFS= read -r -d '' page; do
+            pages+=("$page")
+          done < "$list"
+
+          if [ "${#pages[@]}" -eq 0 ]; then
+            echo "No docs pages changed."
+            exit 0
+          fi
+
+          # "--" keeps a file name from being read as an option.
+          node tulis-source/packages/cli/dist/main.js check \
+            --base "$BASE_SHA" --format github -- "${pages[@]}"
